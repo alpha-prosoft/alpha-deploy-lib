@@ -25,11 +25,28 @@ Parameters:
     Type: String
     Default: ''
 
+  EmailFromAddress:
+    Type: String
+    Default: ''
+
+  EmailFromName:
+    Type: String
+    Default: ''
+
+  EmailReplyToAddress:
+    Type: String
+    Default: ''
+
 Conditions:
   HasSESEmailIdentity: !Not
     - !Equals
       - !Ref EmailIdentityArn
       - ''
+  HasEmailFromAddress: !Not [ !Equals [ !Ref EmailFromAddress, '' ] ]
+  HasEmailFromName: !Not [ !Equals [ !Ref EmailFromName, '' ] ]
+  HasEmailReplyToAddress: !And
+    - !Condition HasSESEmailIdentity
+    - !Not [ !Equals [ !Ref EmailReplyToAddress, '' ] ]
 
 Resources:
   CognitoLambdaRole:
@@ -199,7 +216,15 @@ Resources:
           - !Ref AWS::NoValue
         From: !If
           - HasSESEmailIdentity
-          - !Sub 'no-reply@${PublicHostedZoneName}'
+          - !Sub
+            - '${Name}${Address}${Close}'
+            - Name: !If [ HasEmailFromName, !Sub '${EmailFromName} <', '' ]
+              Address: !If [ HasEmailFromAddress, !Ref EmailFromAddress, !Sub 'no-reply@${PublicHostedZoneName}' ]
+              Close: !If [ HasEmailFromName, '>', '' ]
+          - !Ref AWS::NoValue
+        ReplyToEmailAddress: !If
+          - HasEmailReplyToAddress
+          - !Ref EmailReplyToAddress
           - !Ref AWS::NoValue
       MfaConfiguration: "OFF"
       LambdaConfig:

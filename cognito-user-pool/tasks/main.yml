@@ -1,6 +1,59 @@
 - set_fact:
     user_pool_template: '{{ role_path }}/files/user-pool.yaml'
 
+- set_fact:
+    email_alias_domain: '{{ params.get("EmailAliasDomain", "") }}'
+    alias_sender: {}
+
+- name: 'Ask SES whether {{ email_alias_domain }} is verified for sending'
+  when: email_alias_domain | length > 0
+  shell: |
+    import json, boto3
+
+    DOMAIN = "{{ email_alias_domain }}"
+    try:
+        ses = boto3.client("sesv2", region_name="{{ params['Region'] }}")
+        identity = ses.get_email_identity(EmailIdentity=DOMAIN)
+        dkim = identity.get("DkimAttributes", {}).get("Status", "not set up")
+        policies = identity.get("Policies", {})
+        if not (identity.get("VerifiedForSendingStatus") is True and dkim == "SUCCESS"):
+            verified, reason = False, "DKIM is %s" % dkim
+        elif "CognitoSendingPolicy" not in policies:
+            verified, reason = False, "the identity has no CognitoSendingPolicy"
+        elif not ses.get_account().get("ProductionAccessEnabled"):
+            verified, reason = False, "SES of this account is in the sandbox, where a user pool cannot send through it"
+        else:
+            verified, reason = True, ""
+    except Exception as e:
+        verified = False
+        reason = str(e)
+    print(json.dumps({"verified": verified, "reason": reason}))
+  args:
+    executable: /usr/bin/python3
+  register: _alias_identity
+  failed_when: false
+  changed_when: false
+
+- set_fact:
+    alias_identity: '{{ (_alias_identity.stdout_lines | default([]) | last | default("{}", true)) | from_json }}'
+  when: email_alias_domain | length > 0
+
+- name: 'Send from the alias domain'
+  set_fact:
+    alias_sender:
+      EmailIdentityArn: 'arn:aws:ses:{{ params["Region"] }}:{{ params["AccountId"] }}:identity/{{ email_alias_domain }}'
+      EmailFromAddress: '{{ params.get("EmailAliasLocalPart", "no-reply") }}@{{ email_alias_domain }}'
+  when: email_alias_domain | length > 0 and (alias_identity.verified | default(false))
+
+- debug:
+    msg: >-
+      alias {{ email_alias_domain }} is not ready for sending yet
+      ({{ alias_identity.reason | default("SES could not be asked") }});
+      the user pool keeps
+      {{ params.get("EmailFromAddress", "no-reply@" ~ params["PublicHostedZoneName"]) if params.get("EmailIdentityArn") else "the Cognito default sender" }}.
+      It switches on a later deploy.
+  when: email_alias_domain | length > 0 and not (alias_identity.verified | default(false))
+
 - name: 'Deploy user pool {{ pool_name }}'
   include_role:
     name: alpha-deploy-lib/deploy-cloudformation
@@ -8,9 +61,7 @@
     cloud_formation: '{{ user_pool_template }}'
     type: AUTH
     stack_name: '{{ params["EnvironmentNameUpper"] }}-AUTH-{{ pool_name }}-stack'
-    additional_params:
-      PoolName: '{{ pool_name }}'
-      UserServiceName: '{{ user_service }}'
+    additional_params: '{{ {"PoolName": pool_name, "UserServiceName": user_service} | combine(alias_sender) }}'
 
 - name: 'Use user pool {{ pool_name }} for the rest of the deployment'
   set_fact:

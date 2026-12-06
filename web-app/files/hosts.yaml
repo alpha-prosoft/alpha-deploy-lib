@@ -12,6 +12,19 @@ Parameters:
     Type: CommaDelimitedList
     Default: ""
 
+  AliasEmail:
+    Type: String
+    Default: "true"
+    AllowedValues: [ "true", "false" ]
+
+  AliasDmarc:
+    Type: String
+    Default: ""
+
+  AliasEmailPolicyFunctionArn:
+    Type: String
+    Default: ""
+
   AliasDomainName2:
     Type: String
     Default: ""
@@ -47,6 +60,16 @@ Parameters:
 Conditions:
   HasAliasDomainName: !Not [ !Equals [ !Ref AliasDomainName, "" ] ]
   HasAliasDomainMX: !Not [ !Equals [ !Join [ "", !Ref AliasDomainMX ], "" ] ]
+  HasAliasEmail: !And
+    - !Condition HasAliasDomainName
+    - !Equals [ !Ref AliasEmail, "true" ]
+  HasAliasDmarc: !And
+    - !Condition HasAliasEmail
+    - !Not [ !Equals [ !Ref AliasDmarc, "false" ] ]
+  HasCustomAliasDmarc: !Not [ !Equals [ !Ref AliasDmarc, "" ] ]
+  HasAliasEmailCognitoPolicy: !And
+    - !Condition HasAliasEmail
+    - !Not [ !Equals [ !Ref AliasEmailPolicyFunctionArn, "" ] ]
   HasAliasDomainName2: !Not [ !Equals [ !Ref AliasDomainName2, "" ] ]
   HasAliasDomainName3: !Not [ !Equals [ !Ref AliasDomainName3, "" ] ]
   HasAliasDomainName4: !Not [ !Equals [ !Ref AliasDomainName4, "" ] ]
@@ -72,6 +95,111 @@ Resources:
       Type: 'MX'
       TTL: 3600
       ResourceRecords: !Ref AliasDomainMX
+
+  AliasEmailIdentity:
+    Type: AWS::SES::EmailIdentity
+    Condition: HasAliasEmail
+    Properties:
+      EmailIdentity: !Ref AliasDomainName
+      DkimSigningAttributes:
+        NextSigningKeyLength: RSA_2048_BIT
+      DkimAttributes:
+        SigningEnabled: true
+      MailFromAttributes:
+        MailFromDomain: !Sub 'mail.${AliasDomainName}'
+        BehaviorOnMxFailure: USE_DEFAULT_VALUE
+
+  AliasEmailCognitoPolicy:
+    Type: AWS::CloudFormation::CustomResource
+    Condition: HasAliasEmailCognitoPolicy
+    DependsOn: AliasEmailIdentity
+    Properties:
+      ServiceToken: !Ref AliasEmailPolicyFunctionArn
+      EmailIdentity: !Ref AliasDomainName
+      PolicyName: CognitoSendingPolicy
+      PolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Sid": "AllowCognitoToSend",
+            "Effect": "Allow",
+            "Principal": { "Service": "cognito-idp.amazonaws.com" },
+            "Action": ["ses:SendEmail", "ses:SendRawEmail"],
+            "Resource": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${AliasDomainName}",
+            "Condition": {
+              "StringEquals": { "aws:SourceAccount": "${AWS::AccountId}" }
+            }
+          }]
+        }
+
+  AliasEmailDkim1:
+    Type: AWS::Route53::RecordSet
+    Condition: HasAliasEmail
+    Properties:
+      HostedZoneId: !Ref AliasHostedZone
+      Name: !GetAtt AliasEmailIdentity.DkimDNSTokenName1
+      Type: 'CNAME'
+      TTL: 300
+      ResourceRecords:
+        - !GetAtt AliasEmailIdentity.DkimDNSTokenValue1
+
+  AliasEmailDkim2:
+    Type: AWS::Route53::RecordSet
+    Condition: HasAliasEmail
+    Properties:
+      HostedZoneId: !Ref AliasHostedZone
+      Name: !GetAtt AliasEmailIdentity.DkimDNSTokenName2
+      Type: 'CNAME'
+      TTL: 300
+      ResourceRecords:
+        - !GetAtt AliasEmailIdentity.DkimDNSTokenValue2
+
+  AliasEmailDkim3:
+    Type: AWS::Route53::RecordSet
+    Condition: HasAliasEmail
+    Properties:
+      HostedZoneId: !Ref AliasHostedZone
+      Name: !GetAtt AliasEmailIdentity.DkimDNSTokenName3
+      Type: 'CNAME'
+      TTL: 300
+      ResourceRecords:
+        - !GetAtt AliasEmailIdentity.DkimDNSTokenValue3
+
+  AliasEmailMailFromMX:
+    Type: AWS::Route53::RecordSet
+    Condition: HasAliasEmail
+    Properties:
+      HostedZoneId: !Ref AliasHostedZone
+      Name: !Sub 'mail.${AliasDomainName}'
+      Type: 'MX'
+      TTL: 300
+      ResourceRecords:
+        - !Sub '10 feedback-smtp.${AWS::Region}.amazonses.com'
+
+  AliasEmailMailFromSPF:
+    Type: AWS::Route53::RecordSet
+    Condition: HasAliasEmail
+    Properties:
+      HostedZoneId: !Ref AliasHostedZone
+      Name: !Sub 'mail.${AliasDomainName}'
+      Type: 'TXT'
+      TTL: 300
+      ResourceRecords:
+        - '"v=spf1 include:amazonses.com ~all"'
+
+  AliasEmailDmarc:
+    Type: AWS::Route53::RecordSet
+    Condition: HasAliasDmarc
+    Properties:
+      HostedZoneId: !Ref AliasHostedZone
+      Name: !Sub '_dmarc.${AliasDomainName}'
+      Type: 'TXT'
+      TTL: 300
+      ResourceRecords:
+        - !If
+          - HasCustomAliasDmarc
+          - !Sub '"${AliasDmarc}"'
+          - '"v=DMARC1; p=none;"'
 
   AliasHostedZone2:
     Condition: HasAliasDomainName2
@@ -125,6 +253,15 @@ Outputs:
   AliasHostedZoneId:
     Condition: HasAliasDomainName
     Value: !GetAtt AliasHostedZone.Id
+  AliasEmailIdentityArn:
+    Condition: HasAliasEmail
+    Value: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${AliasDomainName}'
+  AliasEmailDomain:
+    Condition: HasAliasEmail
+    Value: !Ref AliasEmailIdentity
+  AliasEmailMailFromDomain:
+    Condition: HasAliasEmail
+    Value: !Sub 'mail.${AliasDomainName}'
   AliasHostedZoneId2:
     Condition: HasAliasDomainName2
     Value: !GetAtt AliasHostedZone2.Id

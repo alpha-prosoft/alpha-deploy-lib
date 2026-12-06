@@ -14,6 +14,27 @@
 - set_fact:
     files: "{{ role_path }}/files"
 
+- name: 'Find the function of the base that attaches a sending policy to an SES identity'
+  when: '"AliasDomainName" in params and params.get("EmailAliasDomain", "") | length > 0'
+  shell: |
+    import boto3
+
+    NAME = "{{ params.get('SESPolicyFunctionName', params['EnvironmentNameUpper'] ~ '-alpha-base-ses-policy-setup') }}"
+    try:
+        print(boto3.client("lambda", region_name="{{ params['Region'] }}")
+              .get_function(FunctionName=NAME)["Configuration"]["FunctionArn"])
+    except Exception:
+        print("")
+  args:
+    executable: /usr/bin/python3
+  register: _ses_policy_function
+  failed_when: false
+  changed_when: false
+
+- set_fact:
+    params: '{{ params | combine({"AliasEmailPolicyFunctionArn": _ses_policy_function.stdout | default("") | trim}) }}'
+  when: '"AliasDomainName" in params and params.get("EmailAliasDomain", "") | length > 0'
+
 - include_role:
     name: alpha-deploy-lib/deploy-cloudformation
   vars:

@@ -102,23 +102,37 @@ if [[ ! -z "$(cat /tmp/config.json | jq -r '.deployer.hostedZoneFilter // empty'
    hosted_zone_filter="$(cat /tmp/config.json | jq -r '.deployer.hostedZoneFilter')"
 fi
 
-PRIVATE_HOSTED_ZONE_ID=$(aws route53 list-hosted-zones \
-            --query "HostedZones[*].[Id,Config.PrivateZone,Name]" \
-            --output text | grep "True" | grep "${hosted_zone_filter}" \
-            | awk '{printf $1}' || echo "NoZone")
+# select_hosted_zone <list-hosted-zones json> <private: true|false> <filter> <environment name, lower case>
+# Prints "<id> <name>" of the one zone of the environment: of the zones whose name contains the filter, the
+# parent (a zone below another matching zone is never chosen); of several parents the one named
+# <environment>.…; nothing when no zone matches. Fails, naming the candidates, when it cannot tell.
+select_hosted_zone() {
+  jq -r --argjson private "$2" --arg filter "$3" --arg environment "$4" '
+    [.HostedZones[] | select(.Config.PrivateZone == $private) | select(.Name | contains($filter))] as $matching
+    | [$matching[] | . as $zone
+       | select(any($matching[]; . as $other | $zone.Name | endswith("." + $other.Name)) | not)] as $parents
+    | [$parents[] | select(.Name | startswith($environment + "."))] as $named
+    | if ($parents | length) <= 1 then $parents
+      elif ($named | length) == 1 then $named
+      else error("Cannot tell which hosted zone (private: \($private)) matching \"\($filter)\" is the one of \($environment): \([$parents[].Name] | join(", ")). Set deployer.hostedZoneFilter to tell them apart.")
+      end
+    | .[] | "\(.Id) \(.Name)"' <<< "$1"
+}
 
-PRIVATE_HOSTED_ZONE_NAME=$(aws route53 list-hosted-zones \
-            --query "HostedZones[*].[Name,Config.PrivateZone,Name]" \
-            --output text | grep "True" | grep "${hosted_zone_filter}" \
-	    | awk '{printf $1}' || echo "NoZone")
+HOSTED_ZONES=$(aws route53 list-hosted-zones --output json)
 
-PUBLIC_HOSTED_ZONE_ID=$(aws route53 list-hosted-zones \
-            --query "HostedZones[*].[Id,Config.PrivateZone,Name]" \
-     --output text | grep "False" | grep "${hosted_zone_filter}" | awk '{printf $1}')
+PRIVATE_HOSTED_ZONE=$(select_hosted_zone "${HOSTED_ZONES}" true "${hosted_zone_filter}" "${EnvironmentNameUpper,,}")
+PRIVATE_HOSTED_ZONE=${PRIVATE_HOSTED_ZONE:-NoZone NoZone}
+PRIVATE_HOSTED_ZONE_ID=${PRIVATE_HOSTED_ZONE% *}
+PRIVATE_HOSTED_ZONE_NAME=${PRIVATE_HOSTED_ZONE#* }
 
-PUBLIC_HOSTED_ZONE_NAME=$(aws route53 list-hosted-zones \
-            --query "HostedZones[*].[Name,Config.PrivateZone,Name]" \
-     --output text | grep "False" | grep "${hosted_zone_filter}" | awk '{printf $1}')
+PUBLIC_HOSTED_ZONE=$(select_hosted_zone "${HOSTED_ZONES}" false "${hosted_zone_filter}" "${EnvironmentNameUpper,,}")
+if [[ -z "${PUBLIC_HOSTED_ZONE}" ]]; then
+  echo "No public hosted zone matches \"${hosted_zone_filter}\"" >&2
+  exit 1
+fi
+PUBLIC_HOSTED_ZONE_ID=${PUBLIC_HOSTED_ZONE% *}
+PUBLIC_HOSTED_ZONE_NAME=${PUBLIC_HOSTED_ZONE#* }
 
 
 aws ec2 describe-route-tables --query 'RouteTables[].{Name:Tags[?Key=='\''Name'\'']|[0].Value, Id:RouteTableId}' --output text
