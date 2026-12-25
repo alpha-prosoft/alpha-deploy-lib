@@ -249,6 +249,15 @@ Resources:
           AccountId: !Sub "${AWS::AccountId}"
           CustomConfig: !Ref CustomConfig
           MainClass: !Ref MainClass
+          # edd-core 2.346+ reads its configuration under these names
+          # (edd.config); the ones above are for services on older versions.
+          EDD__SERVICE__NAME: !Ref ResourceName
+          EDD__SERVICE__ENVIRONMENT: !Ref EnvironmentNameLower
+          EDD__SERVICE__HOSTED_ZONE: !Ref PublicHostedZoneName
+          EDD__SERVICE__BUILD_ID: !Ref BuildId
+          EDD__AWS__REGION: !Ref Region
+          EDD__AWS__ACCOUNT_ID: !Sub "${AWS::AccountId}"
+          EDD__CONFIG__JSON: !Ref CustomConfig
 
   LambdaFunctionVersion:
     Type: AWS::Lambda::Version
